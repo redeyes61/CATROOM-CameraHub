@@ -1,0 +1,14 @@
+{
+  "ffmpeg": "ffmpeg",
+  "cameras": [
+    {
+      "id": "demo",
+      "name": "Synthetic test camera",
+      "mode": "synthetic",
+      "width": 640,
+      "height": 360,
+      "fps": 15,
+      "idle_seconds": 30
+    }
+  ]
+}
