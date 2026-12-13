@@ -9,6 +9,9 @@ import unittest
 from pathlib import Path
 from urllib.request import urlopen
 import socket
+from urllib.error import HTTPError
+from camera_hub import validate_config, Receiver, server
+import threading
 
 ROOT = Path(__file__).resolve().parent
 
@@ -57,6 +60,50 @@ class CameraHubSmoke(unittest.TestCase):
                 finally:
                     proc.terminate()
                     proc.wait(timeout=10)
+
+class ConfigTests(unittest.TestCase):
+    def sample(self):
+        return {"ffmpeg":"ffmpeg","cameras":[{"id":"demo","mode":"synthetic",
+                "width":320,"height":240,"fps":8,"idle_seconds":3}]}
+
+    def test_valid(self):
+        self.assertEqual(validate_config(self.sample()),self.sample())
+
+    def test_invalid(self):
+        for field,value in (("id","../bad"),("fps",0),("width",True),
+                            ("idle_seconds",float("nan")),("mode","file")):
+            with self.subTest(field=field):
+                cfg=self.sample();cfg["cameras"][0][field]=value
+                with self.assertRaises(ValueError):validate_config(cfg)
+
+    def test_duplicate_ids(self):
+        cfg=self.sample();cfg["cameras"]*=2
+        with self.assertRaises(ValueError):validate_config(cfg)
+
+    def test_unsupported_scheme(self):
+        cfg=self.sample();cfg["cameras"][0].update(mode="rtsp",url="file:///example")
+        with self.assertRaises(ValueError):validate_config(cfg)
+
+    def test_shared_aliases(self):
+        cfg=self.sample();cfg["cameras"][0].update(mode="rtsp",url="rtsp://example.invalid/demo")
+        cfg["cameras"].append(dict(cfg["cameras"][0],id="alias"))
+        validate_config(cfg)
+        cfg["cameras"][1]["fps"]=15
+        with self.assertRaises(ValueError):validate_config(cfg)
+
+    def test_stale_snapshot_returns_503(self):
+        camera=self.sample()["cameras"][0];camera["idle_seconds"]=0
+        r=Receiver(camera,"unused")
+        r.frame=r.published=b"old jpeg";r.last=time.monotonic()-3
+        srv=server({"demo":r},{"demo":"demo"},0)
+        t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
+        try:
+            with self.assertRaises(HTTPError) as err:
+                urlopen(f"http://127.0.0.1:{srv.server_port}/frame/demo",timeout=2)
+            self.assertEqual(err.exception.code,503)
+            err.exception.close()
+        finally:
+            srv.shutdown();srv.server_close();t.join(timeout=2)
 
 if __name__ == "__main__":
     unittest.main()
