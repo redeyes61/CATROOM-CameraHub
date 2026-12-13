@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.env*
+*.local.json
+*.log
+*.db
+*.sqlite*
+*.bak
+*.jpg
+*.png
+*.wav
+*.mp4
