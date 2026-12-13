@@ -1,7 +1,7 @@
 """CATROOM Camera Engine: bounded, video-only FFmpeg receivers, HTTP JPEG output.
 One receiver per physical feed; no Spout, GPU interop, or OBS control.
 """
-import argparse,json,subprocess,threading,time,re,html
+import argparse,json,subprocess,threading,time,re,html,math
 from pathlib import Path
 from collections import deque
 from urllib.parse import urlsplit
@@ -132,6 +132,7 @@ class Receiver:
                         if j<0:
                             if len(buf)>LIMIT:raise ValueError('oversize frame')
                             break
+                        if j+2>LIMIT:raise ValueError('oversize frame')
                         frame=bytes(buf[:j+2]);del buf[:j+2]
                         now=time.monotonic();count+=1
                         with self.cv:
@@ -158,6 +159,45 @@ class Receiver:
             if self.idle_stop:delay=1;continue
             if STOP.wait(delay):break
             delay=min(30,delay*2)
+
+def validate_config(cfg):
+    """Reject invalid settings before starting any subprocess; never echo URLs."""
+    if not isinstance(cfg,dict) or not isinstance(cfg.get('ffmpeg'),str) or not cfg['ffmpeg'].strip():
+        raise ValueError('ffmpeg must be a nonempty executable path')
+    cameras=cfg.get('cameras')
+    if not isinstance(cameras,list) or not 1<=len(cameras)<=64:
+        raise ValueError('cameras must contain 1 to 64 entries')
+    ids=set();physical={}
+    for c in cameras:
+        if not isinstance(c,dict):raise ValueError('each camera must be an object')
+        key=c.get('id')
+        if not isinstance(key,str) or not re.fullmatch('[a-z0-9_-]{1,64}',key) or key in ids:
+            raise ValueError('camera IDs must be unique lowercase identifiers')
+        ids.add(key)
+        for field,lo,hi in (('width',64,3840),('height',64,2160),('fps',1,30)):
+            value=c.get(field)
+            if type(value) is not int or not lo<=value<=hi:raise ValueError('invalid '+field)
+        idle=c.get('idle_seconds',0)
+        if type(idle) not in (int,float) or not math.isfinite(idle) or not 0<=idle<=86400:
+            raise ValueError('invalid idle_seconds')
+        mode=c.get('mode','rtsp')
+        if mode not in ('rtsp','synthetic'):raise ValueError('invalid camera mode')
+        if mode=='rtsp':
+            url=c.get('url')
+            if not isinstance(url,str):raise ValueError('RTSP URL required')
+            try:
+                parsed=urlsplit(url)
+                if parsed.scheme not in ('rtsp','rtsps') or not parsed.hostname:raise ValueError
+                parsed.port
+            except ValueError:raise ValueError('invalid RTSP URL') from None
+            physical_key=('rtsp',url)
+        else:physical_key=('synthetic',key)
+        settings=(c['width'],c['height'],c['fps'],idle)
+        if physical_key in physical and physical[physical_key]!=settings:
+            raise ValueError('shared camera aliases must use identical receiver settings')
+        physical[physical_key]=settings
+    if len(physical)>8:raise ValueError('at most eight physical receivers are supported')
+    return cfg
 
 def server(receivers,aliases,port):
     class Handler(BaseHTTPRequestHandler):
@@ -186,8 +226,10 @@ def server(receivers,aliases,port):
                 if kind=='frame':
                     r.touch()
                     with r.cv:
-                        if r.idle_seconds:r.cv.wait_for(lambda:r.frame is not None and r.published is not None,timeout=5.0)
-                        f=r.frame
+                        def fresh():
+                            return r.frame is not None and r.published is not None and time.monotonic()-r.last<=2
+                        if r.idle_seconds:r.cv.wait_for(fresh,timeout=5.0)
+                        f=r.frame if fresh() else None
                     return self.send(f or b'unavailable','image/jpeg' if f else 'text/plain',200 if f else 503)
                 r.begin_client()
                 try:
@@ -209,15 +251,18 @@ def server(receivers,aliases,port):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);p.add_argument('--port',type=int,default=8871)
-    a=p.parse_args();cfg=json.loads(Path(a.config).read_text(encoding='utf-8-sig'))
+    a=p.parse_args()
+    try:
+        cfg=validate_config(json.loads(Path(a.config).read_text(encoding='utf-8-sig')))
+        if not 1<=a.port<=65535:raise ValueError('invalid port')
+    except (OSError,ValueError) as e:
+        p.error(str(e) if type(e) is ValueError else 'cannot read configuration')
     rec={};aliases={};urls={}
     for c in cfg['cameras']:
-        key=c['id'];assert re.fullmatch('[a-z0-9_-]+',key)
-        assert 64<=c['width']<=3840 and 64<=c['height']<=2160 and 1<=c['fps']<=30
-        url=c.get('url',key)
+        key=c['id']
+        url=('synthetic',key) if c.get('mode')=='synthetic' else ('rtsp',c['url'])
         if url in urls:aliases[key]=urls[url];continue
         urls[url]=key;aliases[key]=key;rec[key]=Receiver(c,cfg['ffmpeg'])
-    assert len(rec)<=8
     s=server(rec,aliases,a.port)
     try:
         for r in rec.values():r.thread.start();r.clock.start()
