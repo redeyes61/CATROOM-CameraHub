@@ -31,3 +31,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Test resu
 ## Limitations
 
 Idle receivers need time to reconnect; prewarming with the snapshot endpoint can reduce visible switching delays. This initial release has been tested on Windows with synthetic video. Other operating systems and camera models have not been comprehensively validated.
+
+## Reproducible benchmark
+
+Run `python benchmark_camera_hub.py --trials 3` to measure cold and warm snapshot latency, shared decoding, and idle shutdown with synthetic video. See [benchmark method and initial results](docs/benchmark.md). The initial Windows test verified decoder sharing and idle shutdown across three trials. These results do not represent real-camera or OBS end-to-end performance.
