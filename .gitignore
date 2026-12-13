@@ -10,3 +10,16 @@ __pycache__/
 *.png
 *.wav
 *.mp4
+
+# Keep deployment and user-specific data out of version control
+cameras*.json
+!cameras.example.json
+config/
+state/
+logs/
+*.sqlite3*
+*.jpeg
+*.webp
+*.mkv
+*.pem
+*.key
